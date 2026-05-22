@@ -24,8 +24,13 @@ Options:
   -C, --config <FILE>    Read options from a config file (default: .ministowrc in cwd)
   -N, --dry-run          Print planned actions without modifying the filesystem
   -D, --delete           Remove symlinks for the selected package(s)
+      --no-color         Disable ANSI color in output
   -h, --help             Print help and exit
 ";
+
+const RED: &str = "\x1b[31m";
+const RESET: &str = "\x1b[0m";
+const CONFLICT_MARKER: &str = "[CONFLICT]";
 
 #[derive(Clone, Debug, Default)]
 struct RawOptions {
@@ -35,6 +40,7 @@ struct RawOptions {
     config: Option<String>,
     dry_run: bool,
     delete: bool,
+    no_color: bool,
     help: bool,
     packages: Vec<String>,
     fold_set_by_cli: bool,
@@ -47,6 +53,7 @@ struct EffectiveOptions {
     folds: BTreeSet<String>,
     dry_run: bool,
     delete: bool,
+    no_color: bool,
     packages: Vec<String>,
 }
 
@@ -56,6 +63,7 @@ struct AppContext {
     verbose: u8,
     dry_run: bool,
     delete: bool,
+    no_color: bool,
     packages: Vec<Package>,
     folds: BTreeSet<String>,
 }
@@ -146,7 +154,7 @@ fn run_cli_inner(
 
     for operation in &plan.operations {
         if context.verbose >= 2 {
-            logger.push(render_operation(operation));
+            logger.push(render_operation(operation, context.no_color));
         }
     }
 
@@ -191,6 +199,7 @@ fn parse_args_with_mode(args: &[String], require_packages: bool) -> Result<RawOp
             "-h" | "--help" => raw.help = true,
             "-N" | "--dry-run" => raw.dry_run = true,
             "-D" | "--delete" => raw.delete = true,
+            "--no-color" => raw.no_color = true,
             "-T" | "--target" => {
                 raw.target = Some(
                     iter.next()
@@ -308,6 +317,7 @@ fn merge_options(
         config.folds.into_iter().collect()
     };
     let dry_run = cli.dry_run || config.dry_run;
+    let no_color = cli.no_color || config.no_color;
 
     let packages = cli
         .packages
@@ -321,6 +331,7 @@ fn merge_options(
         folds,
         dry_run,
         delete: cli.delete || config.delete,
+        no_color,
         packages,
     })
 }
@@ -379,6 +390,7 @@ fn build_context(cwd: &Path, options: EffectiveOptions) -> Result<AppContext, St
         verbose: options.verbose,
         dry_run: options.dry_run,
         delete: options.delete,
+        no_color: options.no_color,
         packages,
         folds: active_folds,
     })
@@ -1008,12 +1020,17 @@ fn apply_plan(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-fn render_operation(operation: &Operation) -> String {
+fn render_operation(operation: &Operation, no_color: bool) -> String {
     match operation {
         Operation::Mkdir {
             path,
             conflict: Some(reason),
-        } => format!("mkdir {} [conflict: {}]", display_path(path), reason),
+        } => format!(
+            "{} mkdir {} [conflict: {}]",
+            render_conflict_prefix(no_color),
+            display_path(path),
+            reason
+        ),
         Operation::Mkdir {
             path,
             conflict: None,
@@ -1026,7 +1043,8 @@ fn render_operation(operation: &Operation) -> String {
             let parent = target.parent().unwrap_or_else(|| Path::new("/"));
             let relative = relative_path(source, parent);
             format!(
-                "link {} -> {} [conflict: {}]",
+                "{} link {} -> {} [conflict: {}]",
+                render_conflict_prefix(no_color),
                 display_path(target),
                 relative.display(),
                 reason
@@ -1043,6 +1061,14 @@ fn render_operation(operation: &Operation) -> String {
         }
         Operation::Unlink(path) => format!("unlink {}", display_path(path)),
         Operation::Rmdir(path) => format!("rmdir {}", display_path(path)),
+    }
+}
+
+fn render_conflict_prefix(no_color: bool) -> String {
+    if no_color {
+        CONFLICT_MARKER.to_string()
+    } else {
+        format!("{RED}{CONFLICT_MARKER}{RESET}")
     }
 }
 

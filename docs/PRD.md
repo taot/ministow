@@ -20,7 +20,7 @@ The tool should let users choose exactly which package subdirectories are folded
 - Preserve relative file layout from package to target.
 - Allow users to explicitly choose which package subdirectories should be tree-folded.
 - Support configuration through both CLI arguments and a config file.
-- Support dry-run planning, including an option to ignore install conflicts while planning.
+- Support dry-run planning with inline conflict reporting.
 - Be safe, predictable, and idempotent.
 
 ## Non-Goals
@@ -189,6 +189,7 @@ Behavior:
 - In combination with verbose output, show what would happen without applying changes.
 - Applies to both install and delete actions.
 - Install dry-runs continue through target conflicts and annotate conflicting operation lines with `[conflict: ...]`.
+- Conflict dry-run lines start with a red `[CONFLICT]` marker by default.
 - Real installs still fail before applying any changes when conflicts exist.
 
 #### `-D`, `--delete`
@@ -196,6 +197,11 @@ Behavior:
 - Delete symlinks for the given package or packages from the target directory.
 - The same package argument rules apply as install mode.
 - When omitted, the action is install/stow.
+
+#### `--no-color`
+
+- Disable ANSI color in output.
+- Conflict lines still start with `[CONFLICT]`.
 
 #### `--help`, `-h`
 
@@ -314,13 +320,13 @@ Examples:
 - Show every planned/applied filesystem action.
 - In dry-run mode, show every planned filesystem action without applying it.
 - Omit actions for links and directories that are already in the desired state.
-- In install dry-run mode, show conflicting actions with `[conflict: ...]`.
+- In install dry-run mode, show conflicting actions with a red `[CONFLICT]` marker and `[conflict: ...]` reason.
 
 Examples:
 
 - `mkdir $HOME/bin`
 - `link $HOME/.bashrc.init -> ../repo/base/.bashrc.init`
-- `link $HOME/.bashrc.init -> ../repo/base/.bashrc.init [conflict: existing file is not a matching symlink]`
+- `[CONFLICT] link $HOME/.bashrc.init -> ../repo/base/.bashrc.init [conflict: existing file is not a matching symlink]`
 - `link $HOME/.config/wezterm -> ../repo/wezterm/.config/wezterm`
 - `unlink $HOME/.bashrc.init`
 - `rmdir $HOME/bin`
@@ -462,7 +468,7 @@ Given an existing conflicting file at a target path, when the user runs:
 ministow --dry-run --verbose=2 base
 ```
 
-Then the dry-run reports still-applicable operations, annotates the conflicting operation line with `[conflict: ...]`, and makes no filesystem changes.
+Then the dry-run reports still-applicable operations, annotates the conflicting operation line with a red `[CONFLICT]` marker and `[conflict: ...]` reason, and makes no filesystem changes.
 
 ### Help Output
 

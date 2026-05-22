@@ -12,7 +12,7 @@ inside it.
 - Removes symlinks for selected packages with `--delete`.
 - Supports repeatable `--fold` rules for linking specific directories as one symlink.
 - Supports config loading from `.ministowrc` or `--config <FILE>`.
-- Supports dry-run planning and optional conflict-skipping during dry runs.
+- Supports dry-run planning with inline conflict reporting.
 
 ## Current behavior
 
@@ -73,6 +73,9 @@ ministow --target "$HOME" --delete base
 
 # Preview actions without changing the filesystem; conflicts are shown inline
 ministow --dry-run --verbose=2 base
+
+# Disable ANSI color in output
+ministow --dry-run --no-color --verbose=2 base
 ```
 
 ## Options
@@ -83,6 +86,7 @@ ministow --dry-run --verbose=2 base
 - `-C, --config <FILE>`: read options from a config file.
 - `-N, --dry-run`: print planned actions without modifying the filesystem.
 - `-D, --delete`: remove symlinks for selected packages.
+- `--no-color`: disable ANSI color in output.
 - `-h, --help`: print help.
 
 ## Folding
@@ -128,6 +132,7 @@ When a path is already in the desired state, verbose output stays quiet for that
 ## Safety
 
 - Fails on conflicting existing files, directories, or mismatched symlinks.
+- Dry-run conflict lines start with a red `[CONFLICT]` marker by default; use `--no-color` for plain text output.
 - Avoids partial install changes by validating the plan before applying it.
 - Deletes only symlinks that resolve into the selected package roots.
 - Cleans up empty directories left behind after delete operations.

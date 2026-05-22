@@ -319,15 +319,43 @@ fn dry_run_reports_conflicts_inline_and_continues() {
             target.join(".bashrc.env").display()
         )))
         .stdout(predicates::str::contains(format!(
-            "link {} -> repo/base/.bashrc.init [conflict: existing file is not a matching symlink]",
+            "\x1b[31m[CONFLICT]\x1b[0m link {} -> repo/base/.bashrc.init [conflict: existing file is not a matching symlink]",
             target.join(".bashrc.init").display()
         )))
+        .stdout(
+            predicates::str::contains(format!(
+                "[CONFLICT] link {} -> repo/base/.bashrc.env",
+                target.join(".bashrc.env").display()
+            ))
+            .not(),
+        )
         .stdout(predicates::str::contains("created 3 symlinks, 1 conflict"));
 
     assert_eq!(
         fs::read_to_string(target.join(".bashrc.init")).unwrap(),
         "conflict\n"
     );
+}
+
+#[test]
+fn dry_run_no_color_reports_plain_conflict_marker() {
+    let temp = setup_repo();
+    let repo = temp.path().join("repo");
+    let target = temp.path().to_path_buf();
+
+    fs::write(target.join(".bashrc.init"), "conflict\n").unwrap();
+
+    bin()
+        .current_dir(&repo)
+        .args(["--dry-run", "--no-color", "--verbose=2", "base"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(format!(
+            "[CONFLICT] link {} -> repo/base/.bashrc.init [conflict: existing file is not a matching symlink]",
+            target.join(".bashrc.init").display()
+        )))
+        .stdout(predicates::str::contains("\x1b[31m").not())
+        .stdout(predicates::str::contains("created 3 symlinks, 1 conflict"));
 }
 
 #[test]
@@ -379,7 +407,8 @@ fn help_output_describes_usage() {
         .assert()
         .success()
         .stdout(predicates::str::contains("Usage:"))
-        .stdout(predicates::str::contains("--delete"));
+        .stdout(predicates::str::contains("--delete"))
+        .stdout(predicates::str::contains("--no-color"));
 }
 
 #[test]
