@@ -51,12 +51,14 @@ fn installs_basic_package_with_default_target() {
 
     bin().current_dir(&repo).arg("base").assert().success();
 
-    assert!(target
-        .join(".bashrc.init")
-        .symlink_metadata()
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        target
+            .join(".bashrc.init")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert!(target.join("bin").is_dir());
     assert_eq!(
         read_link_target(&target.join("bin/foreach")),
@@ -213,12 +215,14 @@ fn trailing_separator_package_name_installs_same_package() {
         .assert()
         .success();
 
-    assert!(target
-        .join(".local/share/fcitx5/rime/default.yaml")
-        .symlink_metadata()
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        target
+            .join(".local/share/fcitx5/rime/default.yaml")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(
         read_link_target(&target.join(".local/share/fcitx5/rime/default.yaml")),
         "../../../../../repo/fcitx/.local/share/fcitx5/rime/default.yaml"
@@ -298,7 +302,7 @@ fn detects_conflicts_without_partial_changes() {
 }
 
 #[test]
-fn dry_run_ignore_conflicts_skips_install_target_validation() {
+fn dry_run_reports_conflicts_inline_and_continues() {
     let temp = setup_repo();
     let repo = temp.path().join("repo");
     let target = temp.path().to_path_buf();
@@ -307,21 +311,18 @@ fn dry_run_ignore_conflicts_skips_install_target_validation() {
 
     bin()
         .current_dir(&repo)
-        .args(["--dry-run", "--ignore-conflicts", "--verbose=2", "base"])
+        .args(["--dry-run", "--verbose=2", "base"])
         .assert()
         .success()
         .stdout(predicates::str::contains(format!(
             "link {} -> repo/base/.bashrc.env",
             target.join(".bashrc.env").display()
         )))
-        .stdout(
-            predicates::str::contains(format!(
-                "link {} -> repo/base/.bashrc.init",
-                target.join(".bashrc.init").display()
-            ))
-            .not(),
-        )
-        .stdout(predicates::str::contains("created 3 symlinks"));
+        .stdout(predicates::str::contains(format!(
+            "link {} -> repo/base/.bashrc.init [conflict: existing file is not a matching symlink]",
+            target.join(".bashrc.init").display()
+        )))
+        .stdout(predicates::str::contains("created 3 symlinks, 1 conflict"));
 
     assert_eq!(
         fs::read_to_string(target.join(".bashrc.init")).unwrap(),
@@ -330,7 +331,7 @@ fn dry_run_ignore_conflicts_skips_install_target_validation() {
 }
 
 #[test]
-fn ignore_conflicts_requires_dry_run() {
+fn ignore_conflicts_is_not_supported() {
     let temp = setup_repo();
     let repo = temp.path().join("repo");
 
@@ -340,7 +341,7 @@ fn ignore_conflicts_requires_dry_run() {
         .assert()
         .failure()
         .stderr(predicates::str::contains(
-            "--ignore-conflicts requires --dry-run",
+            "unknown option '--ignore-conflicts'",
         ));
 }
 
@@ -400,18 +401,22 @@ fn multiple_fold_directives_work_together() {
         .assert()
         .success();
 
-    assert!(target
-        .join(".config/wezterm")
-        .symlink_metadata()
-        .unwrap()
-        .file_type()
-        .is_symlink());
-    assert!(target
-        .join(".local/share/fcitx5/rime")
-        .symlink_metadata()
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        target
+            .join(".config/wezterm")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        target
+            .join(".local/share/fcitx5/rime")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 }
 
 #[test]

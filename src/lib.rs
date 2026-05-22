@@ -23,7 +23,6 @@ Options:
   -F, --fold <DIR>       Fold a package subdirectory; repeatable
   -C, --config <FILE>    Read options from a config file (default: .ministowrc in cwd)
   -N, --dry-run          Print planned actions without modifying the filesystem
-  -I, --ignore-conflicts Ignore install target conflicts during dry-run planning
   -D, --delete           Remove symlinks for the selected package(s)
   -h, --help             Print help and exit
 ";
@@ -35,7 +34,6 @@ struct RawOptions {
     folds: Vec<String>,
     config: Option<String>,
     dry_run: bool,
-    ignore_conflicts: bool,
     delete: bool,
     help: bool,
     packages: Vec<String>,
@@ -48,7 +46,6 @@ struct EffectiveOptions {
     verbose: u8,
     folds: BTreeSet<String>,
     dry_run: bool,
-    ignore_conflicts: bool,
     delete: bool,
     packages: Vec<String>,
 }
@@ -58,7 +55,6 @@ struct AppContext {
     target: PathBuf,
     verbose: u8,
     dry_run: bool,
-    ignore_conflicts: bool,
     delete: bool,
     packages: Vec<Package>,
     folds: BTreeSet<String>,
@@ -72,8 +68,15 @@ struct Package {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Operation {
-    Mkdir(PathBuf),
-    Link { target: PathBuf, source: PathBuf },
+    Mkdir {
+        path: PathBuf,
+        conflict: Option<String>,
+    },
+    Link {
+        target: PathBuf,
+        source: PathBuf,
+        conflict: Option<String>,
+    },
     Unlink(PathBuf),
     Rmdir(PathBuf),
 }
@@ -83,6 +86,13 @@ struct Plan {
     operations: Vec<Operation>,
     link_count: usize,
     unlink_count: usize,
+    conflict_count: usize,
+}
+
+enum CandidateState {
+    Pending,
+    Satisfied,
+    Conflict(String),
 }
 
 #[derive(Default)]
@@ -147,6 +157,16 @@ fn run_cli_inner(
     if context.verbose >= 1 {
         if context.delete {
             logger.push(format!("removed {} symlinks", plan.unlink_count));
+        } else if plan.conflict_count > 0 {
+            let conflict_word = if plan.conflict_count == 1 {
+                "conflict"
+            } else {
+                "conflicts"
+            };
+            logger.push(format!(
+                "created {} symlinks, {} {}",
+                plan.link_count, plan.conflict_count, conflict_word
+            ));
         } else {
             logger.push(format!("created {} symlinks", plan.link_count));
         }
@@ -170,7 +190,6 @@ fn parse_args_with_mode(args: &[String], require_packages: bool) -> Result<RawOp
         match arg.as_str() {
             "-h" | "--help" => raw.help = true,
             "-N" | "--dry-run" => raw.dry_run = true,
-            "-I" | "--ignore-conflicts" => raw.ignore_conflicts = true,
             "-D" | "--delete" => raw.delete = true,
             "-T" | "--target" => {
                 raw.target = Some(
@@ -289,11 +308,6 @@ fn merge_options(
         config.folds.into_iter().collect()
     };
     let dry_run = cli.dry_run || config.dry_run;
-    let ignore_conflicts = cli.ignore_conflicts || config.ignore_conflicts;
-
-    if ignore_conflicts && !dry_run {
-        return Err("--ignore-conflicts requires --dry-run".to_string());
-    }
 
     let packages = cli
         .packages
@@ -306,7 +320,6 @@ fn merge_options(
         verbose,
         folds,
         dry_run,
-        ignore_conflicts,
         delete: cli.delete || config.delete,
         packages,
     })
@@ -365,7 +378,6 @@ fn build_context(cwd: &Path, options: EffectiveOptions) -> Result<AppContext, St
         target: options.target,
         verbose: options.verbose,
         dry_run: options.dry_run,
-        ignore_conflicts: options.ignore_conflicts,
         delete: options.delete,
         packages,
         folds: active_folds,
@@ -394,14 +406,14 @@ fn validate_fold_path(
     }
 
     let remainder = fold_path
-        .strip_prefix(&package)
+        .strip_prefix(package)
         .map_err(|_| format!("fold path '{}' does not exist in package", fold))?;
 
     if remainder.as_os_str().is_empty() {
         return Err(format!("fold path '{}' does not exist in package", fold));
     }
 
-    let candidate = cwd.join(&package).join(remainder);
+    let candidate = cwd.join(package).join(remainder);
     if !candidate.is_dir() {
         return Err(format!("fold path '{}' does not exist in package", fold));
     }
@@ -435,16 +447,14 @@ fn build_plan(context: &AppContext) -> Result<Plan, String> {
         }
     }
 
-    if !(context.dry_run && context.ignore_conflicts && !context.delete) {
-        validate_install_plan(&context.target, &mkdirs, &links)?;
-    }
-    validate_delete_plan(&unlinks, &context.packages)?;
-
     let mut operations = Vec::new();
     let mut link_count = 0;
     let mut unlink_count = 0;
+    let mut conflict_count = 0;
 
     if context.delete {
+        validate_delete_plan(&unlinks, &context.packages)?;
+
         for path in unlinks {
             operations.push(Operation::Unlink(path));
             unlink_count += 1;
@@ -452,24 +462,25 @@ fn build_plan(context: &AppContext) -> Result<Plan, String> {
 
         let removable_dirs = plan_cleanup_dirs(&cleanup_dirs, &operations)?;
         operations.extend(removable_dirs.into_iter().map(Operation::Rmdir));
+    } else if context.dry_run {
+        validate_install_plan_structure(&context.target, &mkdirs, &links)?;
+        append_dry_run_install_operations(
+            &mut operations,
+            &mkdirs,
+            &links,
+            &mut link_count,
+            &mut conflict_count,
+        )?;
     } else {
-        for path in mkdirs {
-            if should_create_dir(&path)? {
-                operations.push(Operation::Mkdir(path));
-            }
-        }
-        for (target, source) in links {
-            if should_create_link(&target)? {
-                operations.push(Operation::Link { target, source });
-                link_count += 1;
-            }
-        }
+        validate_install_plan(&context.target, &mkdirs, &links)?;
+        append_applyable_install_operations(&mut operations, &mkdirs, &links, &mut link_count)?;
     }
 
     Ok(Plan {
         operations,
         link_count,
         unlink_count,
+        conflict_count,
     })
 }
 
@@ -616,7 +627,7 @@ fn maybe_plan_unlink(
             return Err(format!(
                 "failed to inspect '{}': {err}",
                 target_path.display()
-            ))
+            ));
         }
     };
 
@@ -648,20 +659,16 @@ fn validate_install_plan(
     mkdirs: &BTreeSet<PathBuf>,
     links: &BTreeMap<PathBuf, PathBuf>,
 ) -> Result<(), String> {
+    validate_install_plan_structure(target_root, mkdirs, links)?;
+
     for dir in mkdirs {
-        if links.contains_key(dir) {
-            return Err(format!(
-                "conflict at '{}': path is both directory and symlink",
-                dir.display()
-            ));
-        }
         match fs::symlink_metadata(dir) {
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => {
                 return Err(format!(
                     "conflict at '{}': existing file is not a compatible directory",
                     dir.display()
-                ))
+                ));
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(format!("failed to inspect '{}': {err}", dir.display())),
@@ -669,18 +676,6 @@ fn validate_install_plan(
     }
 
     for (target, source) in links {
-        for ancestor in target.ancestors().skip(1) {
-            if ancestor == target_root {
-                break;
-            }
-            if links.contains_key(ancestor) {
-                return Err(format!(
-                    "conflict at '{}': parent path is planned as a symlink",
-                    target.display()
-                ));
-            }
-        }
-
         match fs::symlink_metadata(target) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 let resolved = resolve_symlink_target(target)?;
@@ -705,6 +700,37 @@ fn validate_install_plan(
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(format!("failed to inspect '{}': {err}", target.display())),
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_install_plan_structure(
+    target_root: &Path,
+    mkdirs: &BTreeSet<PathBuf>,
+    links: &BTreeMap<PathBuf, PathBuf>,
+) -> Result<(), String> {
+    for dir in mkdirs {
+        if links.contains_key(dir) {
+            return Err(format!(
+                "conflict at '{}': path is both directory and symlink",
+                dir.display()
+            ));
+        }
+    }
+
+    for target in links.keys() {
+        for ancestor in target.ancestors().skip(1) {
+            if ancestor == target_root {
+                break;
+            }
+            if links.contains_key(ancestor) {
+                return Err(format!(
+                    "conflict at '{}': parent path is planned as a symlink",
+                    target.display()
+                ));
+            }
         }
     }
 
@@ -758,19 +784,121 @@ fn plan_cleanup_dirs(
     Ok(removable)
 }
 
-fn should_create_dir(path: &Path) -> Result<bool, String> {
+fn append_applyable_install_operations(
+    operations: &mut Vec<Operation>,
+    mkdirs: &BTreeSet<PathBuf>,
+    links: &BTreeMap<PathBuf, PathBuf>,
+    link_count: &mut usize,
+) -> Result<(), String> {
+    for path in mkdirs {
+        if matches!(classify_dir(path)?, CandidateState::Pending) {
+            operations.push(Operation::Mkdir {
+                path: path.clone(),
+                conflict: None,
+            });
+        }
+    }
+
+    for (target, source) in links {
+        if matches!(classify_link(target, source)?, CandidateState::Pending) {
+            operations.push(Operation::Link {
+                target: target.clone(),
+                source: source.clone(),
+                conflict: None,
+            });
+            *link_count += 1;
+        }
+    }
+
+    Ok(())
+}
+
+fn append_dry_run_install_operations(
+    operations: &mut Vec<Operation>,
+    mkdirs: &BTreeSet<PathBuf>,
+    links: &BTreeMap<PathBuf, PathBuf>,
+    link_count: &mut usize,
+    conflict_count: &mut usize,
+) -> Result<(), String> {
+    for path in mkdirs {
+        match classify_dir(path)? {
+            CandidateState::Pending => operations.push(Operation::Mkdir {
+                path: path.clone(),
+                conflict: None,
+            }),
+            CandidateState::Satisfied => {}
+            CandidateState::Conflict(reason) => {
+                operations.push(Operation::Mkdir {
+                    path: path.clone(),
+                    conflict: Some(reason),
+                });
+                *conflict_count += 1;
+            }
+        }
+    }
+
+    for (target, source) in links {
+        match classify_link(target, source)? {
+            CandidateState::Pending => {
+                operations.push(Operation::Link {
+                    target: target.clone(),
+                    source: source.clone(),
+                    conflict: None,
+                });
+                *link_count += 1;
+            }
+            CandidateState::Satisfied => {}
+            CandidateState::Conflict(reason) => {
+                operations.push(Operation::Link {
+                    target: target.clone(),
+                    source: source.clone(),
+                    conflict: Some(reason),
+                });
+                *conflict_count += 1;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn classify_dir(path: &Path) -> Result<CandidateState, String> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(!metadata.is_dir()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Ok(metadata) if metadata.is_dir() => Ok(CandidateState::Satisfied),
+        Ok(_) => Ok(CandidateState::Conflict(
+            "existing file is not a compatible directory".to_string(),
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(CandidateState::Pending),
+        Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => Ok(
+            CandidateState::Conflict("parent path is not a compatible directory".to_string()),
+        ),
         Err(err) => Err(format!("failed to inspect '{}': {err}", path.display())),
     }
 }
 
-fn should_create_link(path: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(false),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(err) => Err(format!("failed to inspect '{}': {err}", path.display())),
+fn classify_link(target: &Path, source: &Path) -> Result<CandidateState, String> {
+    match fs::symlink_metadata(target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            let resolved = resolve_symlink_target(target)?;
+            if resolved == *source {
+                Ok(CandidateState::Satisfied)
+            } else {
+                Ok(CandidateState::Conflict(
+                    "existing file is not a matching symlink".to_string(),
+                ))
+            }
+        }
+        Ok(metadata) if metadata.is_dir() => Ok(CandidateState::Conflict(
+            "existing directory is not a matching symlink".to_string(),
+        )),
+        Ok(_) => Ok(CandidateState::Conflict(
+            "existing file is not a matching symlink".to_string(),
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(CandidateState::Pending),
+        Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => Ok(
+            CandidateState::Conflict("parent path is not a compatible directory".to_string()),
+        ),
+        Err(err) => Err(format!("failed to inspect '{}': {err}", target.display())),
     }
 }
 
@@ -808,13 +936,20 @@ fn is_dir_removable(
 fn apply_plan(plan: &Plan) -> Result<(), String> {
     for operation in &plan.operations {
         match operation {
-            Operation::Mkdir(path) => {
+            Operation::Mkdir {
+                path,
+                conflict: None,
+            } => {
                 if !path.exists() {
                     fs::create_dir(path)
                         .map_err(|err| format!("failed to create '{}': {err}", path.display()))?;
                 }
             }
-            Operation::Link { target, source } => {
+            Operation::Link {
+                target,
+                source,
+                conflict: None,
+            } => {
                 if fs::symlink_metadata(target).is_ok() {
                     continue;
                 }
@@ -833,6 +968,25 @@ fn apply_plan(plan: &Plan) -> Result<(), String> {
                         relative.display()
                     )
                 })?;
+            }
+            Operation::Mkdir {
+                path,
+                conflict: Some(reason),
+            } => {
+                return Err(format!(
+                    "cannot apply conflicted operation '{}': {reason}",
+                    path.display()
+                ));
+            }
+            Operation::Link {
+                target,
+                conflict: Some(reason),
+                ..
+            } => {
+                return Err(format!(
+                    "cannot apply conflicted operation '{}': {reason}",
+                    target.display()
+                ));
             }
             Operation::Unlink(path) => match fs::remove_file(path) {
                 Ok(()) => {}
@@ -856,8 +1010,33 @@ fn apply_plan(plan: &Plan) -> Result<(), String> {
 
 fn render_operation(operation: &Operation) -> String {
     match operation {
-        Operation::Mkdir(path) => format!("mkdir {}", display_path(path)),
-        Operation::Link { target, source } => {
+        Operation::Mkdir {
+            path,
+            conflict: Some(reason),
+        } => format!("mkdir {} [conflict: {}]", display_path(path), reason),
+        Operation::Mkdir {
+            path,
+            conflict: None,
+        } => format!("mkdir {}", display_path(path)),
+        Operation::Link {
+            target,
+            source,
+            conflict: Some(reason),
+        } => {
+            let parent = target.parent().unwrap_or_else(|| Path::new("/"));
+            let relative = relative_path(source, parent);
+            format!(
+                "link {} -> {} [conflict: {}]",
+                display_path(target),
+                relative.display(),
+                reason
+            )
+        }
+        Operation::Link {
+            target,
+            source,
+            conflict: None,
+        } => {
             let parent = target.parent().unwrap_or_else(|| Path::new("/"));
             let relative = relative_path(source, parent);
             format!("link {} -> {}", display_path(target), relative.display())
@@ -868,7 +1047,18 @@ fn render_operation(operation: &Operation) -> String {
 }
 
 fn display_path(path: &Path) -> String {
-    path.display().to_string()
+    displayable_path(path).display().to_string()
+}
+
+fn displayable_path(path: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(rest) = path.strip_prefix("/private/var") {
+            return Path::new("/var").join(rest);
+        }
+    }
+
+    path.to_path_buf()
 }
 
 fn add_cleanup_parents(path: &Path, cleanup_dirs: &mut BTreeSet<PathBuf>) {
@@ -934,6 +1124,7 @@ fn relative_path(target: &Path, base: &Path) -> PathBuf {
 }
 
 fn normalized_components(path: &Path) -> Vec<String> {
+    let path = displayable_path(path);
     path.components()
         .filter_map(|component| match component {
             Component::RootDir => Some(std::path::MAIN_SEPARATOR.to_string()),

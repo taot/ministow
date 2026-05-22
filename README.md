@@ -71,11 +71,8 @@ ministow --target "$HOME" --fold=wezterm/.config/wezterm wezterm
 # Delete links for a package
 ministow --target "$HOME" --delete base
 
-# Preview actions without changing the filesystem
+# Preview actions without changing the filesystem; conflicts are shown inline
 ministow --dry-run --verbose=2 base
-
-# Preview while ignoring install conflicts
-ministow --dry-run --ignore-conflicts --verbose=2 base
 ```
 
 ## Options
@@ -85,7 +82,6 @@ ministow --dry-run --ignore-conflicts --verbose=2 base
 - `-F, --fold <DIR>`: fold a package subdirectory; repeatable.
 - `-C, --config <FILE>`: read options from a config file.
 - `-N, --dry-run`: print planned actions without modifying the filesystem.
-- `-I, --ignore-conflicts`: skip install target conflict validation during dry-run planning.
 - `-D, --delete`: remove symlinks for selected packages.
 - `-h, --help`: print help.
 

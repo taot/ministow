@@ -188,12 +188,8 @@ Behavior:
 - Do not perform any operations that modify the file system.
 - In combination with verbose output, show what would happen without applying changes.
 - Applies to both install and delete actions.
-
-#### `--ignore-conflicts`, `-I`
-
-- Only valid together with `--dry-run`.
-- Skips install target conflict validation during planning so users can inspect the operations that would still be performed.
-- Does not affect delete-mode ownership checks.
+- Install dry-runs continue through target conflicts and annotate conflicting operation lines with `[conflict: ...]`.
+- Real installs still fail before applying any changes when conflicts exist.
 
 #### `-D`, `--delete`
 
@@ -318,11 +314,13 @@ Examples:
 - Show every planned/applied filesystem action.
 - In dry-run mode, show every planned filesystem action without applying it.
 - Omit actions for links and directories that are already in the desired state.
+- In install dry-run mode, show conflicting actions with `[conflict: ...]`.
 
 Examples:
 
 - `mkdir $HOME/bin`
 - `link $HOME/.bashrc.init -> ../repo/base/.bashrc.init`
+- `link $HOME/.bashrc.init -> ../repo/base/.bashrc.init [conflict: existing file is not a matching symlink]`
 - `link $HOME/.config/wezterm -> ../repo/wezterm/.config/wezterm`
 - `unlink $HOME/.bashrc.init`
 - `rmdir $HOME/bin`
@@ -376,7 +374,6 @@ Examples:
 - `conflict at '$HOME/.bashrc.init': existing file is not a matching symlink`
 - `conflict at '$HOME/.config': existing file is not a compatible directory`
 - `target directory '$HOME' does not exist`
-- `--ignore-conflicts requires --dry-run`
 - `cannot delete '$HOME/.bashrc.init': symlink does not belong to package 'base'`
 
 ## Acceptance Criteria
@@ -457,15 +454,15 @@ ministow -N --delete --verbose=2 base
 
 Then no filesystem changes are made, and the tool reports the delete operations it would perform.
 
-### Dry Run Ignore Conflicts
+### Dry Run Reports Conflicts Inline
 
 Given an existing conflicting file at a target path, when the user runs:
 
 ```bash
-ministow --dry-run --ignore-conflicts --verbose=2 base
+ministow --dry-run --verbose=2 base
 ```
 
-Then install target conflict validation is skipped, only still-applicable operations are reported, and no filesystem changes are made.
+Then the dry-run reports still-applicable operations, annotates the conflicting operation line with `[conflict: ...]`, and makes no filesystem changes.
 
 ### Help Output
 
@@ -576,7 +573,7 @@ Given an existing non-symlink file at a target path required by a package, when 
 - Config file support
 - Selective fold rules
 - Dry-run support via `-N` and `--dry-run`
-- Conflict-skipping planning via `-I` and `--ignore-conflicts`
+- Inline conflict reporting for install dry-runs
 - Built-in help output via `-h` and `--help`
 - Safe conflict detection
 - Idempotent behavior
