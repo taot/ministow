@@ -606,7 +606,14 @@ fn collect_delete_recursive(
 
         if source_path.is_dir() {
             if folds.contains(&fold_key) {
-                maybe_plan_unlink(package, &source_path, &target_path, unlinks, cleanup_dirs)?;
+                maybe_plan_unlink(
+                    package,
+                    target_root,
+                    &source_path,
+                    &target_path,
+                    unlinks,
+                    cleanup_dirs,
+                )?;
             } else {
                 collect_delete_recursive(
                     package,
@@ -618,7 +625,14 @@ fn collect_delete_recursive(
                 )?;
             }
         } else if source_path.is_file() {
-            maybe_plan_unlink(package, &source_path, &target_path, unlinks, cleanup_dirs)?;
+            maybe_plan_unlink(
+                package,
+                target_root,
+                &source_path,
+                &target_path,
+                unlinks,
+                cleanup_dirs,
+            )?;
         }
     }
 
@@ -627,6 +641,7 @@ fn collect_delete_recursive(
 
 fn maybe_plan_unlink(
     package: &Package,
+    target_root: &Path,
     source_path: &Path,
     target_path: &Path,
     unlinks: &mut BTreeSet<PathBuf>,
@@ -648,9 +663,9 @@ fn maybe_plan_unlink(
     }
 
     let resolved = resolve_symlink_target(target_path)?;
-    if resolved == source_path {
+    if resolved == resolve_location(source_path)? {
         unlinks.insert(target_path.to_path_buf());
-        add_cleanup_parents(target_path, cleanup_dirs);
+        add_cleanup_parents(target_root, target_path, cleanup_dirs);
         return Ok(());
     }
 
@@ -691,7 +706,7 @@ fn validate_install_plan(
         match fs::symlink_metadata(target) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 let resolved = resolve_symlink_target(target)?;
-                if resolved != *source {
+                if resolved != resolve_location(source)? {
                     return Err(format!(
                         "conflict at '{}': existing file is not a matching symlink",
                         target.display()
@@ -1087,9 +1102,12 @@ fn displayable_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn add_cleanup_parents(path: &Path, cleanup_dirs: &mut BTreeSet<PathBuf>) {
+fn add_cleanup_parents(target_root: &Path, path: &Path, cleanup_dirs: &mut BTreeSet<PathBuf>) {
     let mut current = path.parent();
     while let Some(dir) = current {
+        if dir == target_root || !dir.starts_with(target_root) {
+            break;
+        }
         cleanup_dirs.insert(dir.to_path_buf());
         current = dir.parent();
     }
@@ -1119,7 +1137,20 @@ fn resolve_symlink_target(path: &Path) -> Result<PathBuf, String> {
     } else {
         path.parent().unwrap_or_else(|| Path::new(".")).join(raw)
     };
-    canonicalize_best_effort(&absolute)
+    resolve_location(&absolute)
+}
+
+/// Resolves `path` to an absolute location without following its final
+/// component. A package entry may itself be a symlink (for example a shared
+/// file linked from several packages), so following the whole chain would
+/// point past the package entry that ministow linked to.
+fn resolve_location(path: &Path) -> Result<PathBuf, String> {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+            Ok(canonicalize_best_effort(parent)?.join(name))
+        }
+        _ => canonicalize_best_effort(path),
+    }
 }
 
 fn canonicalize_best_effort(path: &Path) -> Result<PathBuf, String> {

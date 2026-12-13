@@ -506,3 +506,97 @@ fn refuses_to_delete_symlink_owned_by_another_package() {
         .assert()
         .success();
 }
+
+#[cfg(unix)]
+fn setup_shared_link_package(temp: &TempDir) {
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join("agents/.agents/skills/demo")).unwrap();
+    fs::create_dir_all(repo.join("agents/.claude")).unwrap();
+    fs::write(repo.join("agents/.agents/AGENTS.md"), "rules\n").unwrap();
+    fs::write(repo.join("agents/.agents/skills/demo/SKILL.md"), "skill\n").unwrap();
+    unix_fs::symlink(
+        "../.agents/AGENTS.md",
+        repo.join("agents/.claude/CLAUDE.md"),
+    )
+    .unwrap();
+    unix_fs::symlink("../.agents/skills", repo.join("agents/.claude/skills")).unwrap();
+}
+
+#[cfg(unix)]
+fn shared_link_args(target: &Path, delete: bool) -> Vec<String> {
+    let mut args = vec![
+        "--target".to_string(),
+        target.to_str().unwrap().to_string(),
+        "--fold=agents/.agents/skills".to_string(),
+        "--fold=agents/.claude/skills".to_string(),
+    ];
+    if delete {
+        args.push("--delete".to_string());
+    }
+    args.push("agents".to_string());
+    args
+}
+
+#[cfg(unix)]
+#[test]
+fn package_entries_that_are_symlinks_reinstall_and_delete() {
+    let temp = setup_repo();
+    setup_shared_link_package(&temp);
+    let repo = temp.path().join("repo");
+    let target = temp.path().join("target-home");
+
+    bin()
+        .current_dir(&repo)
+        .args(shared_link_args(&target, false))
+        .assert()
+        .success();
+
+    assert_eq!(
+        read_link_target(&target.join(".claude/CLAUDE.md")),
+        "../../repo/agents/.claude/CLAUDE.md"
+    );
+    assert_eq!(
+        fs::read_to_string(target.join(".claude/CLAUDE.md")).unwrap(),
+        "rules\n"
+    );
+    assert!(target.join(".claude/skills/demo/SKILL.md").is_file());
+
+    // A second install must see its own links as satisfied, not as conflicts.
+    bin()
+        .current_dir(&repo)
+        .args(shared_link_args(&target, false))
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("conflict").not());
+
+    bin()
+        .current_dir(&repo)
+        .args(shared_link_args(&target, true))
+        .assert()
+        .success();
+
+    assert!(!target.join(".claude").exists());
+    assert!(!target.join(".agents").exists());
+    assert!(target.is_dir(), "delete must not remove the target root");
+}
+
+#[test]
+fn delete_keeps_empty_target_root() {
+    let temp = setup_repo();
+    let repo = temp.path().join("repo");
+    let target = temp.path().join("target-home");
+
+    bin()
+        .current_dir(&repo)
+        .args(["--target", target.to_str().unwrap(), "base"])
+        .assert()
+        .success();
+    bin()
+        .current_dir(&repo)
+        .args(["--target", target.to_str().unwrap(), "--delete", "base"])
+        .assert()
+        .success();
+
+    assert!(target.is_dir());
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+}
